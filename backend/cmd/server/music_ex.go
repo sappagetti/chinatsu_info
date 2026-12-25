@@ -422,10 +422,11 @@ func handleAppConfig(mc *musicExCache) http.HandlerFunc {
 // - mergedBody 가 아직 없으면 nil.
 //
 // 신곡 처리 흐름:
-//   payload.music_catalog[mxid] 매칭 실패 (bookmarklet 데이터가 catalog 를
-//   못 만든 경우) → 서버 catalog[mxid] → 서버 catalog[normalizeTitle] 순으로
-//   찾는다. 마지막 title 매칭이 있어야 우리가 overrides.json 에 추가한
-//   신곡 entry (임의 id) 도 잡힌다.
+//
+//	payload.music_catalog[mxid] 매칭 실패 (bookmarklet 데이터가 catalog 를
+//	못 만든 경우) → 서버 catalog[mxid] → 서버 catalog[normalizeTitle] 순으로
+//	찾는다. 마지막 title 매칭이 있어야 우리가 overrides.json 에 추가한
+//	신곡 entry (임의 id) 도 잡힌다.
 func (c *musicExCache) Snapshot() *musicExSnapshot {
 	c.mu.RLock()
 	if c.snapshotHash != "" && c.snapshotHash == c.mergedHash {

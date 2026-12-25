@@ -23,7 +23,7 @@ export function ResetPasswordPage() {
         <p>変更が完了しました。<Link to="/login">ログインへ</Link></p>
       ) : (
         <>
-          <input className="input" type="password" placeholder="新しいパスワード(10文字以上)" value={pwd} onChange={(e) => setPwd(e.target.value)} />
+          <input className="input" type="password" placeholder="新しいパスワード（半角 10〜72文字）" value={pwd} onChange={(e) => setPwd(e.target.value)} />
           <button className="btn" type="button" onClick={() => void onSubmit()}>変更する</button>
           {err ? <p className="error">{err}</p> : null}
         </>

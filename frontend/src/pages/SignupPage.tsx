@@ -12,14 +12,14 @@ export function SignupPage() {
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
   const { token: turnstileToken, reset: resetTurnstile } = useTurnstileWidget({ containerId: "ts-signup" });
-  const passwordRule = /^[\x21-\x7E]{4,15}$/;
+  const passwordRule = /^[\x21-\x7E]{10,72}$/;
 
   const onSubmit = async () => {
     setBusy(true);
     setErr("");
     try {
       if (!passwordRule.test(password)) {
-        throw new Error("パスワードは 4〜15文字の半角英数字・記号で入力してください（スペース不可）。");
+        throw new Error("パスワードは 10〜72文字の半角英数字・記号で入力してください（スペース不可）。");
       }
       if (!turnstileToken) {
         throw new Error("CAPTCHA を完了してください。");

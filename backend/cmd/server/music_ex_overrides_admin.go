@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/rhythm-info/backend/internal/auth"
 	"github.com/rhythm-info/backend/internal/store"
 )
 
@@ -53,9 +54,13 @@ func isConstOverrideAdmin(u *store.User) bool {
 // 즉시 applyOverrides() 한다.
 func handleMusicExOverridesMerge(a *app, mc *musicExCache) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		u, ok := a.userFromSession(r)
+		u, ok := a.userFromSession(w, r)
 		if !ok {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		if !auth.ValidCSRF(r) {
+			http.Error(w, "csrf failed", http.StatusForbidden)
 			return
 		}
 		if !isConstOverrideAdmin(u) {
@@ -66,7 +71,7 @@ func handleMusicExOverridesMerge(a *app, mc *musicExCache) http.HandlerFunc {
 			Songs []map[string]any `json:"songs"`
 			Force bool             `json:"force"`
 		}
-		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		if err := decodeJSON(w, r, 1<<20, &body); err != nil {
 			http.Error(w, "invalid json", http.StatusBadRequest)
 			return
 		}
@@ -91,7 +96,7 @@ func handleMusicExOverridesMerge(a *app, mc *musicExCache) http.HandlerFunc {
 // handleMusicExOverridesGet: GET /api/v1/music-ex-overrides
 func handleMusicExOverridesGet(a *app, mc *musicExCache) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		u, ok := a.userFromSession(r)
+		u, ok := a.userFromSession(w, r)
 		if !ok {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
@@ -126,7 +131,7 @@ func (c *musicExCache) MergeOverrideSongs(incoming []map[string]any, defaultForc
 	byKey := map[string]int{}
 	keyOf := func(m map[string]any) string {
 		id := strings.TrimSpace(musicExOverrideValueString(m["id"]))
-		title := strings.TrimSpace(musicExOverrideValueString(m["title"]))
+		title := store.NormalizeTitle(musicExOverrideValueString(m["title"]))
 		if id != "" {
 			return "id:" + id
 		}

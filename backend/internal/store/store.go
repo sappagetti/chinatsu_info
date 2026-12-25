@@ -16,6 +16,8 @@ import (
 	_ "modernc.org/sqlite" // 드라이버 등록(import 시 부수효과로 "sqlite" 이름 사용 가능)
 )
 
+const snapshotKeepPerUser = 30
+
 // public_id 발급 범위: 6자리 (100000 ~ 999999).
 const (
 	publicIDMin   int64 = 100000
@@ -25,16 +27,16 @@ const (
 
 // User: 인포 사이트에 등록된 한 명. IngestToken으로 북마크릿 요청을 인증한다.
 type User struct {
-	ID          string
-	PublicID    int64
-	Username    string
-	DisplayName string
-	IngestToken string
-	Email       string
-	PasswordHash string
+	ID              string
+	PublicID        int64
+	Username        string
+	DisplayName     string
+	IngestToken     string
+	Email           string
+	PasswordHash    string
 	EmailVerifiedAt *time.Time
-	DeletedAt   *time.Time
-	CreatedAt   time.Time
+	DeletedAt       *time.Time
+	CreatedAt       time.Time
 }
 
 // Snapshot: 특정 시점에 북마크릿이 보낸 JSON 한 번 분량. Payload는 게임마다 다른 형태를 허용한다.
@@ -291,6 +293,7 @@ func (s *Store) UserByIngestToken(token string) (*User, error) {
 	if deletedAt.Valid {
 		t, _ := time.Parse(time.RFC3339Nano, deletedAt.String)
 		u.DeletedAt = &t
+		return nil, sql.ErrNoRows
 	}
 	return &u, nil
 }
@@ -388,7 +391,7 @@ func (s *Store) randomizeExistingPublicIDs() error {
 	return tx.Commit()
 }
 
-// SaveSnapshot: payload 맵을 JSON 문자열로 만든 뒤 snapshots에 append한다. 이력 전부 보존.
+// SaveSnapshot stores the payload and keeps only the newest snapshotKeepPerUser rows.
 func (s *Store) SaveSnapshot(userID string, payload map[string]any) error {
 	if shouldMergePartial(payload) {
 		prev, err := s.LatestSnapshot(userID)
@@ -396,6 +399,7 @@ func (s *Store) SaveSnapshot(userID string, payload map[string]any) error {
 			payload = mergeSnapshotPayload(prev.Payload, payload)
 		}
 	}
+	payload = payloadWithDedupedScores(payload)
 	b, err := json.Marshal(payload)
 	if err != nil {
 		return err
@@ -405,6 +409,25 @@ func (s *Store) SaveSnapshot(userID string, payload map[string]any) error {
 		`INSERT INTO snapshots (user_id, payload, created_at) VALUES (?, ?, ?)`,
 		userID, string(b), now,
 	)
+	if err != nil {
+		return err
+	}
+	return s.pruneSnapshots(userID, snapshotKeepPerUser)
+}
+
+func (s *Store) pruneSnapshots(userID string, keep int) error {
+	if keep < 1 {
+		keep = 1
+	}
+	_, err := s.db.Exec(`
+DELETE FROM snapshots
+WHERE user_id = ?
+  AND id NOT IN (
+    SELECT id FROM (
+      SELECT id FROM snapshots WHERE user_id = ? ORDER BY created_at DESC, id DESC LIMIT ?
+    )
+  )
+`, userID, userID, keep)
 	return err
 }
 
@@ -417,35 +440,6 @@ func shouldMergePartial(payload map[string]any) bool {
 	return ok && !b
 }
 
-func rowKey(row map[string]any) string {
-	if mid, ok := row["music_ex_id"].(string); ok {
-		mid = strings.TrimSpace(mid)
-		if mid != "" {
-			dif, _ := row["difficulty"].(string)
-			return "id::" + mid + "::" + dif
-		}
-	}
-	name, _ := row["name"].(string)
-	dif, _ := row["difficulty"].(string)
-	level, _ := row["level"].(string)
-	return name + "::" + dif + "::" + level
-}
-
-func toRowSlice(v any) []map[string]any {
-	arr, ok := v.([]any)
-	if !ok {
-		return nil
-	}
-	out := make([]map[string]any, 0, len(arr))
-	for _, e := range arr {
-		m, ok := e.(map[string]any)
-		if ok {
-			out = append(out, m)
-		}
-	}
-	return out
-}
-
 func mergeSnapshotPayload(prev map[string]any, incoming map[string]any) map[string]any {
 	merged := make(map[string]any, len(prev)+len(incoming))
 	for k, v := range prev {
@@ -455,37 +449,33 @@ func mergeSnapshotPayload(prev map[string]any, incoming map[string]any) map[stri
 		merged[k] = v
 	}
 
-	prevRows := toRowSlice(prev["scores"])
-	incRows := toRowSlice(incoming["scores"])
-	if len(prevRows) == 0 || len(incRows) == 0 {
+	prevRows := rowsFromPayload(prev["scores"])
+	incRows := rowsFromPayload(incoming["scores"])
+	if len(prevRows) == 0 && len(incRows) == 0 {
 		return merged
 	}
-
-	prevMap := make(map[string]map[string]any, len(prevRows))
-	order := make([]string, 0, len(prevRows)+len(incRows))
-	for _, r := range prevRows {
-		k := rowKey(r)
-		if _, seen := prevMap[k]; !seen {
-			order = append(order, k)
+	if len(prevRows) == 0 {
+		final := DedupeScoreRows(incRows)
+		out := make([]any, 0, len(final))
+		for _, r := range final {
+			out = append(out, r)
 		}
-		prevMap[k] = r
+		merged["scores"] = out
+		merged["row_count"] = len(out)
+		merged["full_snapshot"] = true
+		return merged
 	}
-	for _, r := range incRows {
-		k := rowKey(r)
-		if _, seen := prevMap[k]; !seen {
-			order = append(order, k)
-		}
-		prevMap[k] = r
+	if len(incRows) == 0 {
+		return payloadWithDedupedScores(merged)
 	}
 
-	finalRows := make([]any, 0, len(prevMap))
-	for _, k := range order {
-		if r, ok := prevMap[k]; ok {
-			finalRows = append(finalRows, r)
-		}
+	final := mergeScoreRows(prevRows, incRows)
+	out := make([]any, 0, len(final))
+	for _, r := range final {
+		out = append(out, r)
 	}
-	merged["scores"] = finalRows
-	merged["row_count"] = len(finalRows)
+	merged["scores"] = out
+	merged["row_count"] = len(out)
 	if v, ok := incoming["total_row_count"]; ok {
 		merged["row_count"] = v
 	}
@@ -510,6 +500,7 @@ func (s *Store) LatestSnapshot(userID string) (*Snapshot, error) {
 	if err := json.Unmarshal([]byte(payloadJSON), &snap.Payload); err != nil {
 		return nil, err
 	}
+	snap.Payload = payloadWithDedupedScores(snap.Payload)
 	snap.CreatedAt, _ = time.Parse(time.RFC3339Nano, created)
 	return &snap, nil
 }

@@ -113,6 +113,18 @@ func toInt(v any) int {
 		return int(t)
 	case int:
 		return t
+	case int64:
+		return int(t)
+	case string:
+		s := strings.TrimSpace(t)
+		if s == "" {
+			return 0
+		}
+		n, err := strconv.Atoi(s)
+		if err != nil {
+			return 0
+		}
+		return n
 	default:
 		return 0
 	}
@@ -129,7 +141,7 @@ func toString(v any) string {
 }
 
 func normalizeTitle(v string) string {
-	return strings.ToLower(strings.Join(strings.Fields(v), ""))
+	return store.NormalizeTitle(v)
 }
 
 func calcMainRate(constVal float64, technical int) float64 {
@@ -231,11 +243,11 @@ func calcPlatinumRate(constVal float64, star int) float64 {
 // isNewCategorySong: 게임의 "신곡 카테고리" (최신 Act 신곡 풀) 여부.
 //
 // 판정:
-//  1) score-row version 이 비어있으면 신곡 (SEGA 미태깅 공백 기간)
-//  2) score-row version 이 newSongVersions 에 있으면 신곡
-//  3) 서버 catalog version 이 newSongVersions 에 있으면 신곡
+//  1. score-row version 이 비어있으면 신곡 (SEGA 미태깅 공백 기간)
+//  2. score-row version 이 newSongVersions 에 있으면 신곡
+//  3. 서버 catalog version 이 newSongVersions 에 있으면 신곡
 //     (북마크릿이 otoge-db 의 "Re:Fresh" 를 score 에 찍었어도,
-//      서버가 date_added 로 "Re:Fresh Act.2" 로 재태깅한 catalog 로 복구)
+//     서버가 date_added 로 "Re:Fresh Act.2" 로 재태깅한 catalog 로 복구)
 //
 // 프론트 `isNewCategorySong` (ratingCalc.ts) 과 시맨틱을 맞춰야 한다.
 func isNewCategorySong(scoreVersion, catalogVersion string, newSongVersions []string) bool {
@@ -263,11 +275,11 @@ func isNewCategorySong(scoreVersion, catalogVersion string, newSongVersions []st
 // isBonusCatalogEntry: 게임 내 "보너스 트랙" 카테고리 곡 (레이팅 계산 제외 대상) 인지.
 //
 // 판정 우선순위:
-//   1) `bonus` 필드 값이 "1"     — otoge-db upstream 이 실제로 이 방식으로 표기.
-//      2026-07 조사 시점 upstream 전체 곡 중 157 곡이 bonus="1", 이들은
-//      전부 "-<キャラ名>ソロver.-" 형식의 CD 특전 해금 곡.
-//   2) 필드 어딘가에 "bonus" 문자열 (레거시 안전빵) — 현재 upstream 데이터에는
-//      매칭되는 케이스가 없지만, 표기 변경 대비로 유지.
+//  1. `bonus` 필드 값이 "1"     — otoge-db upstream 이 실제로 이 방식으로 표기.
+//     2026-07 조사 시점 upstream 전체 곡 중 157 곡이 bonus="1", 이들은
+//     전부 "-<キャラ名>ソロver.-" 형식의 CD 특전 해금 곡.
+//  2. 필드 어딘가에 "bonus" 문자열 (레거시 안전빵) — 현재 upstream 데이터에는
+//     매칭되는 케이스가 없지만, 표기 변경 대비로 유지.
 //
 // 프론트 `isBonusTrack` (RatingSimulatorPage.tsx) 와 시맨틱을 맞출 것.
 func isBonusCatalogEntry(cat map[string]any) bool {
@@ -289,7 +301,8 @@ func isBonusCatalogEntry(cat map[string]any) bool {
 // 현재 upstream 은 `bonus="1"` flag 를 쓰므로 실제 매칭 케이스가 없지만
 // 표기 변경 대비 및 payload 안 catalog 의 문자열 필드 재활용을 위해 유지.
 // (완전히 "bonus" substring 만 잡으면 필드 값이 "1 bonus 이벤트" 같은 형태에서
-//  오탐 가능. 여기서는 명시적 라벨링 문자열만 인식.)
+//
+//	오탐 가능. 여기서는 명시적 라벨링 문자열만 인식.)
 func isBonusTrackText(v string) bool {
 	t := strings.ToLower(strings.TrimSpace(v))
 	if t == "" {
@@ -398,12 +411,15 @@ func extractRatedRowsFromPayload(payload map[string]any, srv *musicExSnapshot) [
 			}
 		}
 	}
-	out := make([]ratedRow, 0, len(raw))
+	scoreMaps := make([]map[string]any, 0, len(raw))
 	for _, item := range raw {
-		row, ok := item.(map[string]any)
-		if !ok {
-			continue
+		if row, ok := item.(map[string]any); ok {
+			scoreMaps = append(scoreMaps, row)
 		}
+	}
+	scoreMaps = store.DedupeScoreRows(scoreMaps)
+	out := make([]ratedRow, 0, len(scoreMaps))
+	for _, row := range scoreMaps {
 		name := toString(row["name"])
 		if strings.TrimSpace(name) == "" {
 			continue

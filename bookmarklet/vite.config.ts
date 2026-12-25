@@ -34,11 +34,6 @@ export default defineConfig({
       formats: ["iife"],
       fileName: () => "bookmarklet.iife.js",
     },
-    rollupOptions: {
-      output: {
-        inlineDynamicImports: true,
-      },
-    },
     emptyOutDir: true,
   },
   plugins: [bookmarkletPlugin()],

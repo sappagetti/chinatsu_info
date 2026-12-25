@@ -330,6 +330,33 @@ func TestApplyOverrides_IDMissTitleHitUpdatesInsteadOfAppend(t *testing.T) {
 	}
 }
 
+func TestApplyOverrides_NFKCTitleMatchesOfficialInsteadOfAppending(t *testing.T) {
+	raw := []byte(`[{"id":"600108","title":"ハルシナイト（starring オンゲキシューターズ）","lev_mas_i":""}]`)
+	overrides, err := parseMusicExOverrides([]byte(`[
+		{"title":"ハルシナイト(starring オンゲキシューターズ)","lev_mas_i":"13.2"}
+	]`))
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	merged, applied, err := applyMusicExOverrides(raw, overrides)
+	if err != nil {
+		t.Fatalf("apply: %v", err)
+	}
+	if applied != 1 {
+		t.Fatalf("applied = %d, want 1", applied)
+	}
+	var arr []map[string]any
+	if err := json.Unmarshal(merged, &arr); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if len(arr) != 1 {
+		t.Fatalf("len(arr) = %d, want 1 (width-folded title must not append a stub)", len(arr))
+	}
+	if got := extractField(t, merged, "ハルシナイト（starring オンゲキシューターズ）", "lev_mas_i"); got != "13.2" {
+		t.Errorf("lev_mas_i = %q, want 13.2", got)
+	}
+}
+
 func TestParseOverrides_BadJSONReturnsError(t *testing.T) {
 	_, err := parseMusicExOverrides([]byte(`{not-an-array}`))
 	if err == nil {

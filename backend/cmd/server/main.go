@@ -3,6 +3,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -95,7 +96,7 @@ func main() {
 	r.Use(cors.Handler(cors.Options{
 		AllowedOrigins:   allowedOrigins,
 		AllowedMethods:   []string{"GET", "POST", "DELETE", "OPTIONS"},
-		AllowedHeaders:   []string{"Accept", "Authorization", "Content-Type", "ngrok-skip-browser-warning", "Access-Control-Request-Private-Network"},
+		AllowedHeaders:   []string{"Accept", "Authorization", "Content-Type", "X-CSRF-Token", "ngrok-skip-browser-warning", "Access-Control-Request-Private-Network"},
 		AllowCredentials: true,
 		MaxAge:           300,
 	}))
@@ -117,9 +118,9 @@ func main() {
 
 	// REST API 버전 prefix. 이후 엔드포인트를 v2로 옮길 때 구분하기 쉽다.
 	r.Route("/api/v1", func(r chi.Router) {
-		r.Post("/register", handleRegister(st)) // 레거시 토큰 발급(호환 유지)
-		r.Post("/ingest", handleIngest(st))     // 북마크릿이 수집한 JSON 저장
-		r.Get("/me", handleMe(st))              // 대시보드: 마지막 스냅샷 + 메타
+		r.Post("/register", handleRegisterGone())
+		r.Post("/ingest", handleIngest(st)) // 북마크릿이 수집한 JSON 저장
+		r.Get("/me", handleMe(st))          // 대시보드: 마지막 스냅샷 + 메타
 		r.Post("/bookmarklet-session", handleBookmarkletSessionCreate(st))
 		r.Get("/bookmarklet-session", handleBookmarkletSessionCurrent(st))
 		r.Get("/bookmarklet.js", handleBookmarkletScript())
@@ -151,9 +152,22 @@ func main() {
 		addr = ":" + v
 	}
 	log.Printf("listening on %s", addr)
-	if err := http.ListenAndServe(addr, r); err != nil {
+	srv := &http.Server{
+		Addr:              addr,
+		Handler:           r,
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       320 * time.Second,
+		WriteTimeout:      320 * time.Second,
+		IdleTimeout:       60 * time.Second,
+	}
+	if err := srv.ListenAndServe(); err != nil {
 		log.Fatal(err)
 	}
+}
+
+func decodeJSON(w http.ResponseWriter, r *http.Request, maxBytes int64, dst any) error {
+	r.Body = http.MaxBytesReader(w, r.Body, maxBytes)
+	return json.NewDecoder(r.Body).Decode(dst)
 }
 
 var jacketFilePattern = regexp.MustCompile(`^[A-Za-z0-9._-]+\.(png|jpg|jpeg|webp|gif)$`)
@@ -178,6 +192,7 @@ func handleJacketImage() http.HandlerFunc {
 			return
 		}
 		w.Header().Set("Cache-Control", "public, max-age=86400")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
 		http.ServeFile(w, r, fullPath)
 	}
 }
@@ -212,6 +227,7 @@ func handleProfileIconImage() http.HandlerFunc {
 			return
 		}
 		w.Header().Set("Cache-Control", "public, max-age=86400")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
 		http.ServeFile(w, r, fullPath)
 	}
 }
@@ -230,6 +246,7 @@ func handleProfileCharaImage() http.HandlerFunc {
 			return
 		}
 		w.Header().Set("Cache-Control", "public, max-age=86400")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
 		http.ServeFile(w, r, fullPath)
 	}
 }
@@ -276,7 +293,7 @@ func persistProfileIconFromPayload(payload map[string]any) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if len(b) == 0 || len(b) > 2*1024*1024 {
+	if len(b) == 0 || len(b) > 2*1024*1024 || !looksLikeImage(b) {
 		return "", nil
 	}
 	if err := os.WriteFile(fullPath, b, 0o644); err != nil {
@@ -330,7 +347,7 @@ func persistProfileCharaFromPayload(payload map[string]any) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if len(b) == 0 || len(b) > 5*1024*1024 {
+	if len(b) == 0 || len(b) > 5*1024*1024 || !looksLikeImage(b) {
 		return "", nil
 	}
 	if err := os.WriteFile(fullPath, b, 0o644); err != nil {
@@ -342,25 +359,28 @@ func persistProfileCharaFromPayload(payload map[string]any) (string, error) {
 	return key, nil
 }
 
-// handleRegister: 표시 이름(선택)을 받아 DB에 사용자 한 명을 만들고 ingest_token을 돌려준다.
-// 프론트는 이 토큰을 로컬스토리지에 넣고, 북마크릿이 Authorization 헤더로 보낸다.
-func handleRegister(st *store.Store) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		var body struct {
-			DisplayName string `json:"display_name"`
-		}
-		// JSON이 비어 있어도 DisplayName은 빈 문자열로 처리된다.
-		_ = json.NewDecoder(r.Body).Decode(&body)
-		u, err := st.CreateUser(body.DisplayName)
-		if err != nil {
-			http.Error(w, "register failed", http.StatusInternalServerError)
-			return
-		}
-		writeJSON(w, http.StatusCreated, map[string]any{
-			"user_id":      u.ID,
-			"ingest_token": u.IngestToken,
-		})
+// handleRegisterGone disables the legacy unauthenticated token issuer.
+// Accounts are created only through /api/v1/auth/signup.
+func handleRegisterGone() http.HandlerFunc {
+	return func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "gone", http.StatusGone)
 	}
+}
+
+func looksLikeImage(b []byte) bool {
+	if len(b) >= 8 && bytes.Equal(b[:8], []byte{0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a}) {
+		return true
+	}
+	if len(b) >= 3 && b[0] == 0xff && b[1] == 0xd8 && b[2] == 0xff {
+		return true
+	}
+	if len(b) >= 6 && (bytes.Equal(b[:6], []byte("GIF87a")) || bytes.Equal(b[:6], []byte("GIF89a"))) {
+		return true
+	}
+	if len(b) >= 12 && bytes.Equal(b[:4], []byte("RIFF")) && bytes.Equal(b[8:12], []byte("WEBP")) {
+		return true
+	}
+	return false
 }
 
 // handleIngest: Bearer 토큰으로 사용자를 식별한 뒤, 요청 본문 JSON을 스냅샷 한 건으로 저장한다.
@@ -377,6 +397,7 @@ func handleIngest(st *store.Store) http.HandlerFunc {
 			http.Error(w, "invalid token", http.StatusUnauthorized)
 			return
 		}
+		r.Body = http.MaxBytesReader(w, r.Body, 20<<20)
 		var payload map[string]any
 		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
 			http.Error(w, "invalid json", http.StatusBadRequest)

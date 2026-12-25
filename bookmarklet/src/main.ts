@@ -556,17 +556,33 @@ async function fetchFriendProfile(log: (m: string) => void): Promise<FriendProfi
   };
 }
 
+function normalizeScoreTitle(v: unknown): string {
+  return String(v ?? "")
+    .normalize("NFKC")
+    .replace(/\s+/g, "")
+    .trim()
+    .toLowerCase();
+}
+
 function scoreRowKey(row: Record<string, unknown>): string {
-  const dif = String(row.difficulty ?? "").trim();
+  const dif = String(row.difficulty ?? "").trim().toUpperCase();
   const musicExID = String(row.music_ex_id ?? "").trim();
   if (musicExID) return `id::${musicExID}::${dif}`;
-  const name = String(row.name ?? "").trim();
+  const name = normalizeScoreTitle(row.name);
   const level = String(row.level ?? "").trim();
   return `${name}::${dif}::${level}`;
 }
 
+function scoreNameDiffKey(row: Record<string, unknown>): string {
+  const dif = String(row.difficulty ?? "").trim().toUpperCase();
+  const name = normalizeScoreTitle(row.name);
+  if (!name || !dif) return "";
+  return `${name}::${dif}`;
+}
+
 function scoreRowSignature(row: Record<string, unknown>): string {
   return [
+    String(row.music_ex_id ?? "").trim(),
     row.technicalHighScore ?? 0,
     row.overDamageHighScore ?? 0,
     row.battleHighScore ?? 0,
@@ -579,36 +595,53 @@ function scoreRowSignature(row: Record<string, unknown>): string {
   ].join("|");
 }
 
-function diffScoreCount(currentRows: unknown[], previousRows: unknown[]): number {
-  const prevMap = new Map<string, string>();
+function previousScoreSignature(
+  row: Record<string, unknown>,
+  prevByKey: Map<string, string>,
+  prevByName: Map<string, string>,
+): string | undefined {
+  const key = scoreRowKey(row);
+  if (prevByKey.has(key)) return prevByKey.get(key);
+  const nameKey = scoreNameDiffKey(row);
+  if (nameKey && prevByName.has(nameKey)) return prevByName.get(nameKey);
+  return undefined;
+}
+
+function indexPreviousScores(previousRows: unknown[]): {
+  prevByKey: Map<string, string>;
+  prevByName: Map<string, string>;
+} {
+  const prevByKey = new Map<string, string>();
+  const prevByName = new Map<string, string>();
   for (const v of previousRows) {
     if (!v || typeof v !== "object" || Array.isArray(v)) continue;
     const row = v as Record<string, unknown>;
-    prevMap.set(scoreRowKey(row), scoreRowSignature(row));
+    const sig = scoreRowSignature(row);
+    prevByKey.set(scoreRowKey(row), sig);
+    const nameKey = scoreNameDiffKey(row);
+    if (nameKey && !prevByName.has(nameKey)) prevByName.set(nameKey, sig);
   }
+  return { prevByKey, prevByName };
+}
+
+function diffScoreCount(currentRows: unknown[], previousRows: unknown[]): number {
+  const { prevByKey, prevByName } = indexPreviousScores(previousRows);
   let changed = 0;
   for (const v of currentRows) {
     if (!v || typeof v !== "object" || Array.isArray(v)) continue;
     const row = v as Record<string, unknown>;
-    const key = scoreRowKey(row);
-    if (prevMap.get(key) !== scoreRowSignature(row)) changed += 1;
+    if (previousScoreSignature(row, prevByKey, prevByName) !== scoreRowSignature(row)) changed += 1;
   }
   return changed;
 }
 
 function changedScoreRows(currentRows: unknown[], previousRows: unknown[]): unknown[] {
-  const prevMap = new Map<string, string>();
-  for (const v of previousRows) {
-    if (!v || typeof v !== "object" || Array.isArray(v)) continue;
-    const row = v as Record<string, unknown>;
-    prevMap.set(scoreRowKey(row), scoreRowSignature(row));
-  }
+  const { prevByKey, prevByName } = indexPreviousScores(previousRows);
   const changed: unknown[] = [];
   for (const v of currentRows) {
     if (!v || typeof v !== "object" || Array.isArray(v)) continue;
     const row = v as Record<string, unknown>;
-    const key = scoreRowKey(row);
-    if (prevMap.get(key) !== scoreRowSignature(row)) changed.push(v);
+    if (previousScoreSignature(row, prevByKey, prevByName) !== scoreRowSignature(row)) changed.push(v);
   }
   return changed;
 }

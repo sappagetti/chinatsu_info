@@ -225,7 +225,7 @@ func TestCalcPlatinumRate_MatchesInGameTruncation(t *testing.T) {
 		{10.4, 5, 0.54},
 		{10.7, 1, 0.114},
 		{15.0, 0, 0},
-		{15.0, -3, 0}, // clamp
+		{15.0, -3, 0},     // clamp
 		{15.0, 99, 1.125}, // clamp
 	}
 	for _, c := range cases {
@@ -372,6 +372,47 @@ func TestIsNewCategorySong(t *testing.T) {
 // 북마크릿이 score.version="Re:Fresh" 로 찍은 Act.2 곡도
 // 서버 catalog 의 Act.2 재태깅으로 신곡 pool 에 들어가야 한다.
 // payload.music_catalog 가 옛 라벨("Re:Fresh") 이어도 서버 snapshot 을 우선.
+func TestExtractRatedRows_DropsStaleDuplicateWhenIDArrives(t *testing.T) {
+	payload := map[string]any{
+		"scores": []any{
+			map[string]any{
+				"name":               "電脳スペクタクル",
+				"difficulty":         "MASTER",
+				"level":              "14+",
+				"technicalHighScore": 1009783,
+				"fullBell":           true,
+				"allBreak":           true,
+				"version":            "Re:Fresh Act.2",
+			},
+			map[string]any{
+				"name":               "電脳スペクタクル",
+				"difficulty":         "MASTER",
+				"level":              "14+",
+				"technicalHighScore": 1009783,
+				"fullBell":           true,
+				"allBreak":           true,
+				"version":            "Re:Fresh Act.2",
+				"music_ex_id":        "100006",
+			},
+		},
+	}
+	srv := &musicExSnapshot{
+		ByID: map[int]map[string]any{
+			100006: {"id": "100006", "title": "電脳スペクタクル", "lev_mas_i": "14.9", "version": "Re:Fresh Act.2"},
+		},
+		ByTitle: map[string]map[string]any{
+			normalizeTitle("電脳スペクタクル"): {"id": "100006", "title": "電脳スペクタクル", "lev_mas_i": "14.9", "version": "Re:Fresh Act.2"},
+		},
+	}
+	rows := extractRatedRowsFromPayload(payload, srv)
+	if len(rows) != 1 {
+		t.Fatalf("len(rows) = %d, want 1", len(rows))
+	}
+	if rows[0].MusicExID != 100006 {
+		t.Fatalf("MusicExID = %d, want 100006", rows[0].MusicExID)
+	}
+}
+
 func TestExtractRatedRows_CatalogAct2RecoversPoisonedScoreVersion(t *testing.T) {
 	payload := map[string]any{
 		"scores": []any{

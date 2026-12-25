@@ -15,7 +15,7 @@ Cthugha	EXPERT	12	12.6
 アルメリアの鳥籠	EXPERT	12	12.2`;
 
 export function ConstOverridePage() {
-  const { user } = useAuth();
+  const { user, csrfToken } = useAuth();
   const [text, setText] = useState("");
   const [force, setForce] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -36,7 +36,7 @@ export function ConstOverridePage() {
       if (preview.length === 0) {
         throw new Error("有効な行がありません。曲名 / 難易度 / 定数 を確認してください。");
       }
-      const res = await mergeMusicExOverrides(preview, force);
+      const res = await mergeMusicExOverrides(preview, force, csrfToken);
       // 楽曲データページの localStorage キャッシュを即座に更新
       if (musicExUrl) {
         try {

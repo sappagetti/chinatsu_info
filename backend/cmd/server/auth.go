@@ -43,15 +43,15 @@ const (
 func (a *app) handleSignup() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var body struct {
-			Username       string `json:"username"`
-			Email          string `json:"email"`
-			Password       string `json:"password"`
+			Username        string `json:"username"`
+			Email           string `json:"email"`
+			Password        string `json:"password"`
 			PasswordConfirm string `json:"password_confirm"`
-			TurnstileToken string `json:"turnstile_token"`
-			AgreePolicy    bool   `json:"agree_policy"`
-			AgreeTerms     bool   `json:"agree_terms"`
+			TurnstileToken  string `json:"turnstile_token"`
+			AgreePolicy     bool   `json:"agree_policy"`
+			AgreeTerms      bool   `json:"agree_terms"`
 		}
-		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		if err := decodeJSON(w, r, 16<<10, &body); err != nil {
 			http.Error(w, "invalid request", http.StatusBadRequest)
 			return
 		}
@@ -68,6 +68,7 @@ func (a *app) handleSignup() http.HandlerFunc {
 			http.Error(w, "captcha failed", http.StatusBadRequest)
 			return
 		}
+		_ = a.store.RecordRateLimitEvent("signup_ip", ip)
 		username := strings.TrimSpace(body.Username)
 		email := strings.ToLower(strings.TrimSpace(body.Email))
 		if !validUsername(username) || !validEmail(email) || !validPassword(body.Password) || body.Password != body.PasswordConfirm {
@@ -99,7 +100,6 @@ func (a *app) handleSignup() http.HandlerFunc {
 			http.Error(w, "mail failed", http.StatusBadGateway)
 			return
 		}
-		_ = a.store.RecordRateLimitEvent("signup_ip", ip)
 		writeJSON(w, http.StatusCreated, map[string]any{"ok": true})
 	}
 }
@@ -112,19 +112,28 @@ func (a *app) handleLogin() http.HandlerFunc {
 			Remember       bool   `json:"remember"`
 			TurnstileToken string `json:"turnstile_token"`
 		}
-		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		if err := decodeJSON(w, r, 16<<10, &body); err != nil {
 			http.Error(w, "invalid request", http.StatusBadRequest)
 			return
 		}
 		email := strings.ToLower(strings.TrimSpace(body.Email))
 		ip := clientIP(r)
+		if err := a.enforceRateLimit("login_ip", ip, 15*time.Minute, 40); err != nil {
+			http.Error(w, "too many requests", http.StatusTooManyRequests)
+			return
+		}
+		_ = a.store.RecordRateLimitEvent("login_ip", ip)
 		failCnt, _ := a.store.CountLoginFailures(email, ip, time.Now().Add(-15*time.Minute))
 		if failCnt >= 2 && !a.verifyTurnstile(r.Context(), body.TurnstileToken, ip) {
 			http.Error(w, "captcha required", http.StatusBadRequest)
 			return
 		}
 		u, err := a.store.UserByEmail(email)
-		if err != nil || auth.ComparePassword(u.PasswordHash, body.Password) != nil {
+		hash := dummyPasswordHash
+		if err == nil {
+			hash = u.PasswordHash
+		}
+		if err != nil || auth.ComparePassword(hash, body.Password) != nil {
 			_ = a.store.RecordLoginFailure(email, ip)
 			http.Error(w, "invalid credentials", http.StatusUnauthorized)
 			return
@@ -163,7 +172,7 @@ func (a *app) handleForgotPassword() http.HandlerFunc {
 			Email          string `json:"email"`
 			TurnstileToken string `json:"turnstile_token"`
 		}
-		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		if err := decodeJSON(w, r, 16<<10, &body); err != nil {
 			http.Error(w, "invalid request", http.StatusBadRequest)
 			return
 		}
@@ -211,11 +220,17 @@ func (a *app) handleResetPassword() http.HandlerFunc {
 			Token       string `json:"token"`
 			NewPassword string `json:"new_password"`
 		}
-		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		if err := decodeJSON(w, r, 16<<10, &body); err != nil {
 			http.Error(w, "invalid request", http.StatusBadRequest)
 			return
 		}
-		if len(body.NewPassword) < 10 {
+		ip := clientIP(r)
+		if err := a.enforceRateLimit("reset_ip", ip, 15*time.Minute, 10); err != nil {
+			http.Error(w, "too many requests", http.StatusTooManyRequests)
+			return
+		}
+		_ = a.store.RecordRateLimitEvent("reset_ip", ip)
+		if !validPassword(body.NewPassword) {
 			http.Error(w, "weak password", http.StatusBadRequest)
 			return
 		}
@@ -242,7 +257,7 @@ func (a *app) handleResetPassword() http.HandlerFunc {
 
 func (a *app) handleAuthMe() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		u, ok := a.userFromSession(r)
+		u, ok := a.userFromSession(w, r)
 		if !ok {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
@@ -257,12 +272,12 @@ func (a *app) handleAuthMe() http.HandlerFunc {
 			setCookie(w, auth.CsrfCookieName, csrf, 3600, false)
 		}
 		writeJSON(w, http.StatusOK, map[string]any{
-			"user_id":                 u.ID,
-			"public_id":               u.PublicID,
-			"email":                   u.Email,
-			"display_name":            u.DisplayName,
-			"email_verified":          u.EmailVerifiedAt != nil,
-			"ingest_token":            u.IngestToken,
+			"user_id":                  u.ID,
+			"public_id":                u.PublicID,
+			"email":                    u.Email,
+			"display_name":             u.DisplayName,
+			"email_verified":           u.EmailVerifiedAt != nil,
+			"ingest_token":             u.IngestToken,
 			"can_edit_const_overrides": isConstOverrideAdmin(u),
 		})
 	}
@@ -274,7 +289,7 @@ func (a *app) handleDeleteAccount() http.HandlerFunc {
 			http.Error(w, "csrf failed", http.StatusForbidden)
 			return
 		}
-		u, ok := a.userFromSession(r)
+		u, ok := a.userFromSession(w, r)
 		if !ok {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
@@ -344,7 +359,7 @@ func (a *app) handleResendVerification() http.HandlerFunc {
 			Email          string `json:"email"`
 			TurnstileToken string `json:"turnstile_token"`
 		}
-		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		if err := decodeJSON(w, r, 16<<10, &body); err != nil {
 			http.Error(w, "invalid request", http.StatusBadRequest)
 			return
 		}
@@ -402,7 +417,7 @@ func (a *app) issueSession(w http.ResponseWriter, r *http.Request, userID string
 	return nil
 }
 
-func (a *app) userFromSession(r *http.Request) (*store.User, bool) {
+func (a *app) userFromSession(w http.ResponseWriter, r *http.Request) (*store.User, bool) {
 	c, err := r.Cookie(sessionCookieName)
 	if err == nil && c.Value != "" {
 		sess, err := a.sessions.Get(r.Context(), c.Value)
@@ -424,10 +439,19 @@ func (a *app) userFromSession(r *http.Request) (*store.User, bool) {
 		return nil, false
 	}
 	u, err := a.store.UserByID(userID)
-	return u, err == nil && u.DeletedAt == nil
+	if err != nil || u.DeletedAt != nil {
+		return nil, false
+	}
+	// Remember tokens are single-use. Issue a fresh session and rotate the cookie
+	// so the next request does not depend on the consumed token.
+	if err := a.issueSession(w, r, userID, true); err != nil {
+		return nil, false
+	}
+	return u, true
 }
 
 func (a *app) enforceRateLimit(bucket, subject string, window time.Duration, max int) error {
+	_ = a.store.PruneAuthEvents(time.Now().Add(-48 * time.Hour))
 	cnt, err := a.store.CountRateLimitEvents(bucket, subject, time.Now().Add(-window))
 	if err != nil {
 		return err
@@ -453,7 +477,7 @@ func (a *app) verifyTurnstile(ctx context.Context, token, ip string) bool {
 	vals.Set("remoteip", ip)
 	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, "https://challenges.cloudflare.com/turnstile/v0/siteverify", strings.NewReader(vals.Encode()))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := turnstileClient.Do(req)
 	if err != nil {
 		log.Printf("turnstile verify failed: request error: %v", err)
 		return false
@@ -475,14 +499,33 @@ func (a *app) verifyTurnstile(ctx context.Context, token, ip string) bool {
 }
 
 func clientIP(r *http.Request) string {
+	if ip := parseClientIP(r.Header.Get("X-Real-IP")); ip != "" {
+		return ip
+	}
 	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
-		return strings.TrimSpace(strings.Split(xff, ",")[0])
+		if ip := parseClientIP(strings.Split(xff, ",")[0]); ip != "" {
+			return ip
+		}
 	}
-	host, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err != nil {
-		return r.RemoteAddr
+	if ip := parseClientIP(r.RemoteAddr); ip != "" {
+		return ip
 	}
-	return host
+	return r.RemoteAddr
+}
+
+func parseClientIP(v string) string {
+	v = strings.TrimSpace(v)
+	if v == "" {
+		return ""
+	}
+	if host, _, err := net.SplitHostPort(v); err == nil {
+		v = host
+	}
+	ip := net.ParseIP(v)
+	if ip == nil {
+		return ""
+	}
+	return ip.String()
 }
 
 func setCookie(w http.ResponseWriter, name, value string, maxAge int, persistent bool) {
@@ -538,8 +581,16 @@ func envInt(name string, fallback int) int {
 }
 
 var (
-	usernameRE = regexp.MustCompile(`^[A-Za-z0-9]{4,15}$`)
-	passwordRE = regexp.MustCompile(`^[A-Za-z0-9[:punct:]]{4,15}$`)
+	usernameRE        = regexp.MustCompile(`^[A-Za-z0-9]{4,15}$`)
+	passwordRE        = regexp.MustCompile(`^[A-Za-z0-9[:punct:]]{10,72}$`)
+	turnstileClient   = &http.Client{Timeout: 8 * time.Second}
+	dummyPasswordHash = func() string {
+		hash, err := auth.HashPassword("timing-safe-dummy-password")
+		if err != nil {
+			panic(err)
+		}
+		return hash
+	}()
 )
 
 func validUsername(v string) bool {

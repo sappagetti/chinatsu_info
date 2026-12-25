@@ -1,7 +1,6 @@
 package main
 
 import (
-	"encoding/json"
 	"log"
 	"net/http"
 	"net/url"
@@ -27,7 +26,7 @@ func handleBookmarkletSessionCreate(st *store.Store) http.HandlerFunc {
 			APIBase          string `json:"api_base"`
 			BeatmapBucketURL string `json:"beatmap_bucket_url"`
 		}
-		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		if err := decodeJSON(w, r, 4<<10, &body); err != nil {
 			http.Error(w, "invalid json", http.StatusBadRequest)
 			return
 		}

@@ -227,6 +227,15 @@ func (s *Store) RevokeAllPasswordResetTokens(userID string) error {
 	return err
 }
 
+func (s *Store) PruneAuthEvents(before time.Time) error {
+	ts := before.UTC().Format(time.RFC3339Nano)
+	if _, err := s.db.Exec(`DELETE FROM rate_limit_events WHERE created_at < ?`, ts); err != nil {
+		return err
+	}
+	_, err := s.db.Exec(`DELETE FROM login_failures WHERE created_at < ?`, ts)
+	return err
+}
+
 func (s *Store) RecordRateLimitEvent(bucket, subject string) error {
 	_, err := s.db.Exec(
 		`INSERT INTO rate_limit_events (bucket, subject, created_at) VALUES (?, ?, ?)`,

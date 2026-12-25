@@ -4,6 +4,7 @@
  */
 
 import type { IngestScoreRow, MusicExTrack } from "../types/ingestPayload";
+import { normalizeTitle } from "./ratingCalc";
 const JACKET_BASE = (import.meta.env.VITE_JACKET_BASE_URL ?? "").trim();
 
 function buildInternalJacketUrl(fileName: string): string {
@@ -62,6 +63,56 @@ export function extractScoreRows(lastPayload: Record<string, unknown> | null): I
       version: item.version !== undefined && item.version !== null ? s(item.version) : undefined,
       music_ex_id: musicExID,
     });
+  }
+  return dedupeScoreRows(out);
+}
+
+function preferScoreRow(cur: IngestScoreRow, next: IngestScoreRow): IngestScoreRow {
+  const curID = (cur.music_ex_id ?? "").trim();
+  const nextID = (next.music_ex_id ?? "").trim();
+  if (!curID && nextID) return next;
+  if (curID && !nextID) return cur;
+  if (next.technicalHighScore > cur.technicalHighScore) return next;
+  return cur;
+}
+
+/** Drop stale no-id rows once the same chart later syncs with a music_ex_id. */
+export function dedupeScoreRows(rows: IngestScoreRow[]): IngestScoreRow[] {
+  type Group = { ids: Map<string, IngestScoreRow>; noID?: IngestScoreRow; order: string[] };
+  const groups = new Map<string, Group>();
+  const groupOrder: string[] = [];
+  for (const row of rows) {
+    const nameKey = `${normalizeTitle(row.name)}::${row.difficulty.trim().toUpperCase()}`;
+    let g = groups.get(nameKey);
+    if (!g) {
+      g = { ids: new Map(), order: [] };
+      groups.set(nameKey, g);
+      groupOrder.push(nameKey);
+    }
+    const id = (row.music_ex_id ?? "").trim();
+    if (!id) {
+      g.noID = g.noID ? preferScoreRow(g.noID, row) : row;
+      continue;
+    }
+    const prev = g.ids.get(id);
+    if (prev) {
+      g.ids.set(id, preferScoreRow(prev, row));
+      continue;
+    }
+    g.ids.set(id, row);
+    g.order.push(id);
+  }
+  const out: IngestScoreRow[] = [];
+  for (const key of groupOrder) {
+    const g = groups.get(key)!;
+    if (g.ids.size === 0) {
+      if (g.noID) out.push(g.noID);
+      continue;
+    }
+    for (const id of g.order) {
+      const row = g.ids.get(id);
+      if (row) out.push(row);
+    }
   }
   return out;
 }

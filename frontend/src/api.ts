@@ -119,7 +119,7 @@ export async function resetPassword(token: string, newPassword: string) {
     if (res.status === 400) {
       const detail = (await res.text()).toLowerCase();
       if (detail.includes("weak password")) {
-        throw new Error("パスワードは10文字以上で入力してください。");
+        throw new Error("パスワードは10〜72文字の半角英数字・記号で入力してください。");
       }
       if (detail.includes("invalid token")) {
         throw new Error("再設定リンクが無効か、期限切れです。もう一度パスワード再設定をお試しください。");
@@ -224,11 +224,12 @@ export async function fetchMusicExOverrides(): Promise<{ songs: MusicExOverrideS
 export async function mergeMusicExOverrides(
   songs: MusicExOverrideSong[],
   force = false,
+  csrfToken = "",
 ): Promise<{ upserted: number; override_count: number; ok: boolean }> {
   const res = await fetch(`${base}/api/v1/music-ex-overrides/merge`, {
     method: "POST",
     credentials: "include",
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", "X-CSRF-Token": csrfToken },
     body: JSON.stringify({ songs, force }),
   });
   if (!res.ok) {

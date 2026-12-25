@@ -6,19 +6,19 @@
 //   - 게다가 게임 확장 초반에는 otoge-db 자체가 곡을 아직 안 넣기도 한다.
 //   - 그 공백 기간 동안 우리가 알아낸 정수·곡 자체를 즉시 반영하기 위한 통로.
 //   - 정책:
-//       기존 곡 update — "fill-only" 가 기본. 상류(otoge-db)가 비었을 때만
-//         채운다. force:true 면 값이 있어도 덮어쓴다. 안전을 위해 update
-//         모드에서는 정수 필드 (lev_*_i) 만 반영 — 곡 이름·아티스트 등
-//         메타데이터를 실수로 덮어쓸 수 없다.
-//       신곡 add   — id/title/artist 어느 조합으로도 매칭이 안 되면
-//         자동으로 새 곡 entry 를 append. 이때는 override entry 의 모든
-//         필드를 그대로 넣는다 (title / lev_bas / lev_mas / lev_mas_i /
-//         image_url / version 등). upstream 이 나중에 같은 title 로
-//         곡을 넣으면 id 매칭이 실패해도 title 매칭이 성공하므로 중복
-//         append 되지 않고 update 모드로 전환된다.
-//       version split — otoge-db 가 Act 를 세분화하기 전에도
-//         date_added 기준으로 "Re:Fresh" → "Re:Fresh Act.2" 처럼 재태깅.
-//         악곡 필터·북마크릿 version·신곡 판별이 같은 라벨을 공유한다.
+//     기존 곡 update — "fill-only" 가 기본. 상류(otoge-db)가 비었을 때만
+//     채운다. force:true 면 값이 있어도 덮어쓴다. 안전을 위해 update
+//     모드에서는 정수 필드 (lev_*_i) 만 반영 — 곡 이름·아티스트 등
+//     메타데이터를 실수로 덮어쓸 수 없다.
+//     신곡 add   — id/title/artist 어느 조합으로도 매칭이 안 되면
+//     자동으로 새 곡 entry 를 append. 이때는 override entry 의 모든
+//     필드를 그대로 넣는다 (title / lev_bas / lev_mas / lev_mas_i /
+//     image_url / version 등). upstream 이 나중에 같은 title 로
+//     곡을 넣으면 id 매칭이 실패해도 title 매칭이 성공하므로 중복
+//     append 되지 않고 update 모드로 전환된다.
+//     version split — otoge-db 가 Act 를 세분화하기 전에도
+//     date_added 기준으로 "Re:Fresh" → "Re:Fresh Act.2" 처럼 재태깅.
+//     악곡 필터·북마크릿 version·신곡 판별이 같은 라벨을 공유한다.
 //
 // 파일 형식:
 //
@@ -49,6 +49,8 @@ import (
 	"os"
 	"strconv"
 	"strings"
+
+	"github.com/rhythm-info/backend/internal/store"
 )
 
 // musicExOverrideUpdateFields: 기존 곡을 update 할 때 반영 허용 필드.
@@ -241,8 +243,8 @@ func applyMusicExOverrides(rawBody []byte, overrides []musicExOverrideEntry) (me
 	indexRow := func(i int) {
 		item := arr[i]
 		id := strings.TrimSpace(musicExOverrideValueString(item["id"]))
-		title := strings.TrimSpace(musicExOverrideValueString(item["title"]))
-		artist := strings.TrimSpace(musicExOverrideValueString(item["artist"]))
+		title := store.NormalizeTitle(musicExOverrideValueString(item["title"]))
+		artist := store.NormalizeTitle(musicExOverrideValueString(item["artist"]))
 		if id != "" {
 			byID[id] = append(byID[id], i)
 		}
@@ -345,29 +347,31 @@ func applyVersionSplitsToBody(rawBody []byte, splits []musicExVersionSplit) (mer
 }
 
 func lookupOverrideMatches(o musicExOverrideEntry, byID, byTitleArtist, byTitle map[string][]int) []int {
+	title := store.NormalizeTitle(o.title)
+	artist := store.NormalizeTitle(o.artist)
 	if o.id != "" {
 		if m := byID[o.id]; len(m) > 0 {
 			return m
 		}
-		if o.title != "" && o.artist != "" {
-			if m := byTitleArtist[o.title+"\x00"+o.artist]; len(m) > 0 {
+		if title != "" && artist != "" {
+			if m := byTitleArtist[title+"\x00"+artist]; len(m) > 0 {
 				return m
 			}
 		}
-		if o.title != "" {
-			if m := byTitle[o.title]; len(m) > 0 {
+		if title != "" {
+			if m := byTitle[title]; len(m) > 0 {
 				return m
 			}
 		}
 		return nil
 	}
-	if o.title != "" && o.artist != "" {
-		if m := byTitleArtist[o.title+"\x00"+o.artist]; len(m) > 0 {
+	if title != "" && artist != "" {
+		if m := byTitleArtist[title+"\x00"+artist]; len(m) > 0 {
 			return m
 		}
 	}
-	if o.title != "" {
-		return byTitle[o.title]
+	if title != "" {
+		return byTitle[title]
 	}
 	return nil
 }
